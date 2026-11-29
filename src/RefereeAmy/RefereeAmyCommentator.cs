@@ -134,6 +134,12 @@ namespace RefereeAmy
         /// </summary>
         public bool BossAsAmy { get; set; } = true;
 
+        /// <summary>
+        /// 升星不限星级。官方只给「星级正好 3」写了台词（T108/T208 的参数就是 3），
+        /// 于是 1 星、2 星升星时整个游戏一句升星台词都没有。打开后只要星级不为 0 就算命中。
+        /// </summary>
+        public bool StarUpAnyStar { get; set; } = true;
+
         public void Tick()
         {
             if (!Enabled)
@@ -893,7 +899,7 @@ namespace RefereeAmy
                 }
 
                 int roll = Roll();
-                if (RefereeRules.MatchStarUp(trigger, hasPlayer, characterId, starLevel, roll))
+                if (RefereeRules.MatchStarUp(trigger, hasPlayer, characterId, starLevel, roll, StarUpAnyStar))
                 {
                     _matched.Add(trigger);
                 }

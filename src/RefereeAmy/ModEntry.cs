@@ -25,6 +25,7 @@ namespace RefereeAmy
         private bool _enabled = true;
         private bool _openerEnabled = true;
         private bool _bossAsAmy = true;
+        private bool _starUpAnyStar = true;
         private int _intervalMs = DefaultIntervalMs;
         private int _durationMs = DefaultDurationMs;
 
@@ -99,6 +100,7 @@ namespace RefereeAmy
             _commentator.Enabled = _enabled;
             _commentator.OpenersEnabled = _openerEnabled;
             _commentator.BossAsAmy = _bossAsAmy;
+            _commentator.StarUpAnyStar = _starUpAnyStar;
             _commentator.IntervalMs = _intervalMs;
             _commentator.DurationMs = _durationMs;
         }
@@ -132,6 +134,11 @@ namespace RefereeAmy
                 "把首領(BOSS)單位當成裁判艾米來判定。",
                 "Treat boss units as Referee Amy when matching commentary triggers.",
                 "ボスをレフェリーエイミーとして扱います。"));
+            changed |= cfg.SetDefault("starUpAnyStar", true, ConfigDoc.Of(
+                "升星不限星级：官方只给「升到 3 星」写了台词，打开后 1 星、2 星升星也会播。",
+                "升星不限星級：官方只給「升到 3 星」寫了台詞，打開後 1 星、2 星升星也會播。",
+                "Comment on any star-up, not just reaching 3 stars.",
+                "スターアップ時に毎回実況します（公式は3スターのみ）。"));
             changed |= cfg.SetDefault("openerEnabled", true, ConfigDoc.Of(
                 "每局开头播一句裁判台词作开场白（官方这条触发在游戏里从不触发，关掉就少 6 句可用台词）。",
                 "每局開頭播一句裁判台詞作開場白。",
@@ -146,6 +153,7 @@ namespace RefereeAmy
             _enabled = cfg.GetBool("enabled", true);
             _openerEnabled = cfg.GetBool("openerEnabled", true);
             _bossAsAmy = cfg.GetBool("bossAsAmy", true);
+            _starUpAnyStar = cfg.GetBool("starUpAnyStar", true);
             _intervalMs = Clamp(cfg.GetInt("intervalMs", DefaultIntervalMs), MinIntervalMs, MaxIntervalMs);
             _durationMs = Clamp(cfg.GetInt("durationMs", DefaultDurationMs), MinDurationMs, MaxDurationMs);
         }

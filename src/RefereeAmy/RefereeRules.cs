@@ -185,7 +185,12 @@ namespace RefereeAmy
             return Roll(trigger, roll);
         }
 
-        public static bool MatchStarUp(PerformTriggerConfigure trigger, bool hasPlayer, int playerCharacterId, int starLevel, int roll)
+        /// <param name="anyStar">
+        /// 放宽星级匹配。官方只有 T108/T208 两条升星触发，参数都写死「星级正好 3」，
+        /// 于是 1 星、2 星升星时整个游戏一句升星台词都没有。打开后只要星级非 0 就算命中，
+        /// 由调用方在同一优先级档位里随机挑一条。
+        /// </param>
+        public static bool MatchStarUp(PerformTriggerConfigure trigger, bool hasPlayer, int playerCharacterId, int starLevel, int roll, bool anyStar = false)
         {
             if (trigger == null)
             {
@@ -203,8 +208,13 @@ namespace RefereeAmy
                 }
             }
             // 官方：星数为 0 属于配置错误，直接判定不命中。
-            if (star == 0 || star != starLevel)
+            if (star == 0)
             {
+                return false;
+            }
+            if (!anyStar && star != starLevel)
+            {
+                // anyStar 打开时忽略「正好几星」，让 1 星、2 星升星也能说话。
                 return false;
             }
             return Roll(trigger, roll);
