@@ -54,10 +54,12 @@ namespace RefereeAmy
         // 上一次播过的触发 id：同优先级里有多条命中时避开它，免得同一句连着刷两遍。
         private int _lastPlayedId;
 
-        // 开场白（裁判加入战斗那批台词）。官方那个信号全仓没有派发点，所以这里在每局开头主动播一次。
+        // 「裁判加入战斗」那批台词。官方那个信号全仓没有派发点，所以插件自己找时机播：
+        // bossAsAmy 打开时绑定到 BOSS 单位登场，关闭时退回每局开头播一次。
         private List<PerformTriggerConfigure> _openers;
         private float _battleBoundAt;
         private bool _openerDone;
+        private bool _bossSeen;
 
         // 订阅失败后的重试时刻。performTriggerLogic 在 GameLogicManager 初始化时才创建，
         // 比首次进战斗早不了多少，抢在它前面绑过一次就得能补上。
@@ -76,6 +78,8 @@ namespace RefereeAmy
         private bool _diagStar;
         private bool _diagMonster;
         private bool _diagPlayed;
+        private bool _diagPollStar;
+        private bool _diagLevelChange;
 
         // 命中候选的复用缓冲：信号回调是主线程同步的，不会重入。
         private readonly List<PerformTriggerConfigure> _matched = new List<PerformTriggerConfigure>();
@@ -93,6 +97,13 @@ namespace RefereeAmy
         private long _lastStarId;
         private int _lastStarLevel;
         private float _lastStarAt;
+
+        // 升星是一次性事件：命中却被节流挡下的话，这一局就再也听不到了。
+        // 所以记下来，等节流窗口过去再补播一次。
+        private long _pendingStarPlayer;
+        private int _pendingStarLevel;
+        private float _pendingStarAt;
+        private const float PendingStarWindowSeconds = 5f;
 
 
         // 轮询节流：每帧遍历 PlayerDatas 没必要，5 次/秒足够（伤害结算不会比这更快地漏掉）。
@@ -187,6 +198,7 @@ namespace RefereeAmy
                     return;
                 }
 
+                TickPendingStar();
                 TryPlayOpener();
                 TickBubble();
             }
@@ -196,6 +208,34 @@ namespace RefereeAmy
                 HideBubble();
                 _log("tick 失败：" + ex.Message);
             }
+        }
+
+        /// <summary>
+        /// 升星被节流挡下的补播。星级只会往上走，错过这一次就再也没有同样的输入，
+        /// 所以留一个短窗口等节流结束。
+        /// </summary>
+        private void TickPendingStar()
+        {
+            if (_pendingStarAt <= 0f)
+            {
+                return;
+            }
+
+            if (Time.realtimeSinceStartup - _pendingStarAt > PendingStarWindowSeconds)
+            {
+                _pendingStarAt = 0f;
+                return;
+            }
+
+            if (Time.realtimeSinceStartup < _nextPlayAt)
+            {
+                return;
+            }
+
+            long playerId = _pendingStarPlayer;
+            int starLevel = _pendingStarLevel;
+            _pendingStarAt = 0f;
+            StarUpCore(playerId, starLevel);
         }
 
         public void Dispose()
@@ -468,6 +508,10 @@ namespace RefereeAmy
             _lastPlayedId = 0;
             _battleBoundAt = 0f;
             _openerDone = false;
+            _bossSeen = false;
+            _pendingStarAt = 0f;
+            _pendingStarPlayer = 0L;
+            _pendingStarLevel = 0;
             _nextBindTryAt = 0f;
             _nextPollAt = 0f;
             _knownHp.Clear();
@@ -836,11 +880,6 @@ namespace RefereeAmy
                 return;
             }
 
-            if (!CanPlay())
-            {
-                return;
-            }
-
             BattlePlayerData player = GetPlayerData(playerId);
             bool hasPlayer = player != null;
             int characterId = CharacterIdOf(player);
@@ -858,6 +897,34 @@ namespace RefereeAmy
                 {
                     _matched.Add(trigger);
                 }
+            }
+
+            if (_matched.Count == 0)
+            {
+                if (!_diagPollStar)
+                {
+                    _diagPollStar = true;
+                    Diag("升星无匹配: playerId=" + playerId + " star=" + starLevel +
+                         " characterId=" + characterId + " hasPlayer=" + hasPlayer);
+                }
+
+                return;
+            }
+
+            string reason;
+            if (!CanPlay(out reason))
+            {
+                // 只有「节流中」值得等：其他原因（不在战斗、官方自己会播）等下去也没意义。
+                if (reason == "节流中")
+                {
+                    _pendingStarPlayer = playerId;
+                    _pendingStarLevel = starLevel;
+                    _pendingStarAt = Time.realtimeSinceStartup;
+                }
+
+                Diag("升星命中但被拦下: " + reason + " playerId=" + playerId + " star=" + starLevel);
+                _matched.Clear();
+                return;
             }
 
             PlayMatched(PerformTriggerType.HeroStarUp);
@@ -1055,6 +1122,12 @@ namespace RefereeAmy
                 int oldLevel;
                 if (_knownLevel.TryGetValue(id, out oldLevel))
                 {
+                    if (level != oldLevel && !_diagLevelChange)
+                    {
+                        _diagLevelChange = true;
+                        Diag("轮询到星级变化: id=" + id + " " + oldLevel + " -> " + level + " characterId=" + CharacterIdOf(playerData));
+                    }
+
                     if (level > oldLevel && level > 0)
                     {
                         _knownLevel[id] = level;
@@ -1089,6 +1162,22 @@ namespace RefereeAmy
                 if (playerData.player.characterConfig == null)
                 {
                     return;
+                }
+
+                // 首领单位登场：bossAsAmy 打开时它就是「艾米本尊」，
+                // 「裁判加入战斗」那批台词等到这一刻才播。
+                if (BossAsAmy && IsBoss(playerData))
+                {
+                    if (!_bossSeen)
+                    {
+                        _bossSeen = true;
+                        Diag("首领登场: id=" + playerData.player.characterConfig.Id);
+                    }
+
+                    if (!_openerDone)
+                    {
+                        PlayOpenerNow();
+                    }
                 }
 
                 MonsterShowCore(playerData.player.characterConfig.Id);
@@ -1271,18 +1360,33 @@ namespace RefereeAmy
                 return;
             }
 
-            _openerDone = true;
+            // bossAsAmy 打开时，「裁判加入战斗」等首领真的登场再播；
+            // 关闭时场上不会有艾米、也没有首领映射，只能每局开头播一次。
+            if (BossAsAmy && !_bossSeen)
+            {
+                return;
+            }
 
+            PlayOpenerNow();
+        }
+
+        /// <summary>真正播开场白。播成功才标记，被节流挡下就保留机会到下一次。</summary>
+        private void PlayOpenerNow()
+        {
             if (_openers == null || _openers.Count == 0)
             {
+                _openerDone = true;
                 return;
             }
 
-            if (!CanPlay())
+            string reason;
+            if (!CanPlay(out reason))
             {
+                Diag("开场白被拦下: " + reason);
                 return;
             }
 
+            _openerDone = true;
             PerformTriggerConfigure opener = _openers[UnityEngine.Random.Range(0, _openers.Count)];
             _lastPlayedId = opener.Id;
             Play(opener);
