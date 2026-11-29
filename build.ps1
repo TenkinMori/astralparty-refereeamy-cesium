@@ -1,19 +1,28 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $ver = '1.0.0'
+$modId = 'RefereeAmy'
 
-dotnet build "$root\src\RefereeAmy" -c Release -v q --nologo
-if ($LASTEXITCODE -ne 0) { throw "dotnet build 失败" }
+dotnet build "$root\src\$modId" -c Release -v q --nologo
+if ($LASTEXITCODE -ne 0) { throw "dotnet build failed" }
 
-$out = Join-Path $root 'dist\RefereeAmy'
+$out = Join-Path $root "dist\$modId"
 New-Item -ItemType Directory -Force $out | Out-Null
-Copy-Item "$root\src\RefereeAmy\bin\Release\netstandard2.0\RefereeAmy.dll" $out -Force
-Copy-Item "$root\src\RefereeAmy\RefereeAmy.json" $out -Force
+Copy-Item "$root\src\$modId\bin\Release\netstandard2.0\$modId.dll" $out -Force
+Copy-Item "$root\src\$modId\$modId.json" $out -Force
 Copy-Item "$root\icon.png" $out -Force
 
-$zip = Join-Path $root "dist\RefereeAmy-$ver.zip"
+# stage a nested folder so the zip unzips into <modId>/<files>
+$stage = Join-Path $root 'dist\_pack'
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+$packDir = Join-Path $stage $modId
+New-Item -ItemType Directory -Force $packDir | Out-Null
+Copy-Item "$out\*" $packDir -Force
+
+$zip = Join-Path $root "dist\$modId-$ver.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path "$out\*" -DestinationPath $zip
+Compress-Archive -Path $packDir -DestinationPath $zip
+Remove-Item $stage -Recurse -Force
 
 Write-Host "OK -> $out"
 Get-ChildItem $out | Select-Object Name, Length | Format-Table -AutoSize
