@@ -1,0 +1,10 @@
+{
+  "id": "RefereeAmy",
+  "name": "裁判艾米解说",
+  "version": "1.0.0",
+  "author": "TenkinMori",
+  "description": "让裁判艾米在所有地图都能解说：照搬官方的解说触发条件（受伤/移动点数/升星/特定怪物刷新），用官方气泡在任意对局里播报艾米的台词。",
+  "permissions": 1,
+  "sdkVersion": "3.1.1",
+  "dependencies": []
+}

@@ -1,0 +1,176 @@
+using System;
+using CesiumLoader.SDK.Configuration;
+using CesiumLoader.SDK.Mods;
+
+namespace RefereeAmy
+{
+    public static class ModEntry
+    {
+        public static void Main()
+        {
+            ModBase.Run(new RefereeAmyController());
+        }
+    }
+
+    public sealed class RefereeAmyController : ModBase
+    {
+        internal const int DefaultIntervalMs = 4000;
+        internal const int MinIntervalMs = 500;
+        internal const int MaxIntervalMs = 60000;
+
+        internal const int DefaultDurationMs = 4200;
+        internal const int MinDurationMs = 800;
+        internal const int MaxDurationMs = 20000;
+
+        private bool _enabled = true;
+        private bool _openerEnabled = true;
+        private bool _bossAsAmy = true;
+        private int _intervalMs = DefaultIntervalMs;
+        private int _durationMs = DefaultDurationMs;
+
+        private RefereeAmyCommentator _commentator;
+
+        public override string Name
+        {
+            get { return "裁判艾米解说"; }
+        }
+
+        public override string Version
+        {
+            get { return "1.0.0"; }
+        }
+
+        public override string Author
+        {
+            get { return "TenkinMori"; }
+        }
+
+        public override string Description
+        {
+            get { return "让裁判艾米在所有地图都能解说，触发条件与官方一致。"; }
+        }
+
+        public override void OnInitialize()
+        {
+            ReadConfig(true);
+            Log.Info("已加载，解说=" + (_enabled ? "开" : "关") + "，间隔 " + _intervalMs + "ms");
+        }
+
+        public override void OnConfigChanged()
+        {
+            ReadConfig(false);
+            ApplyConfig();
+        }
+
+        public override void OnUpdate()
+        {
+            if (_commentator == null)
+            {
+                _commentator = new RefereeAmyCommentator(Note);
+                ApplyConfig();
+            }
+
+            try
+            {
+                _commentator.Tick();
+            }
+            catch (Exception ex)
+            {
+                Warn("[WARN] 解说循环：" + ex.Message);
+            }
+        }
+
+        public override void OnUnload()
+        {
+            if (_commentator != null)
+            {
+                _commentator.Dispose();
+                _commentator = null;
+            }
+        }
+
+        private void ApplyConfig()
+        {
+            if (_commentator == null)
+            {
+                return;
+            }
+
+            _commentator.Enabled = _enabled;
+            _commentator.OpenersEnabled = _openerEnabled;
+            _commentator.BossAsAmy = _bossAsAmy;
+            _commentator.IntervalMs = _intervalMs;
+            _commentator.DurationMs = _durationMs;
+        }
+
+        private void ReadConfig(bool firstLoad)
+        {
+            ModConfig cfg = Config;
+            if (cfg == null)
+            {
+                return;
+            }
+
+            bool changed = false;
+            changed |= cfg.SetDefault("enabled", true, ConfigDoc.Of(
+                "启用裁判艾米解说。",
+                "啟用裁判艾米解說。",
+                "Enable Referee Amy commentary.",
+                "レフェリーエイミーの実況を有効にします。"));
+            changed |= cfg.SetDefault("intervalMs", DefaultIntervalMs, ConfigDoc.Of(
+                "两条解说之间的最小间隔（毫秒），500-60000。",
+                "兩條解說之間的最小間隔（毫秒），500-60000。",
+                "Minimum gap between two lines in milliseconds, 500-60000.",
+                "2つの実況の最小間隔（ミリ秒）、500-60000。"));
+            changed |= cfg.SetDefault("durationMs", DefaultDurationMs, ConfigDoc.Of(
+                "气泡停留时间（毫秒），800-20000。",
+                "氣泡停留時間（毫秒），800-20000。",
+                "How long the bubble stays in milliseconds, 800-20000.",
+                "吹き出しの表示時間（ミリ秒）、800-20000。"));
+            changed |= cfg.SetDefault("bossAsAmy", true, ConfigDoc.Of(
+                "把首领(BOSS)单位当成裁判艾米来判定：打 BOSS、BOSS 出手、BOSS 倒下时播艾米那几句台词。",
+                "把首領(BOSS)單位當成裁判艾米來判定。",
+                "Treat boss units as Referee Amy when matching commentary triggers.",
+                "ボスをレフェリーエイミーとして扱います。"));
+            changed |= cfg.SetDefault("openerEnabled", true, ConfigDoc.Of(
+                "每局开头播一句裁判台词作开场白（官方这条触发在游戏里从不触发，关掉就少 6 句可用台词）。",
+                "每局開頭播一句裁判台詞作開場白。",
+                "Play one referee line at the start of each battle.",
+                "各バトルの開始時にレフェリーの台詞を1つ再生します。"));
+
+            if (changed || firstLoad)
+            {
+                cfg.SaveIfDirty();
+            }
+
+            _enabled = cfg.GetBool("enabled", true);
+            _openerEnabled = cfg.GetBool("openerEnabled", true);
+            _bossAsAmy = cfg.GetBool("bossAsAmy", true);
+            _intervalMs = Clamp(cfg.GetInt("intervalMs", DefaultIntervalMs), MinIntervalMs, MaxIntervalMs);
+            _durationMs = Clamp(cfg.GetInt("durationMs", DefaultDurationMs), MinDurationMs, MaxDurationMs);
+        }
+
+        private static int Clamp(int value, int min, int max)
+        {
+            if (value < min)
+            {
+                return min;
+            }
+            if (value > max)
+            {
+                return max;
+            }
+            return value;
+        }
+
+        private void Note(string message)
+        {
+            Log.Info(message);
+        }
+
+        private void Warn(string message)
+        {
+            Log.Warn(message);
+        }
+    }
+}
