@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Cysharp.Threading.Tasks;
 using Core.Unit;
+using FairyGUI;
 using GameLogic;
 using Tools;
 using UnityEngine;
@@ -9,15 +11,15 @@ using UnityEngine;
 namespace RefereeAmy
 {
     /// <summary>
-    /// 在本地往战场上塞一个真正的裁判艾米（怪物 1061），让它每回合自己乱走 1-10 格。
+    /// 在本地往战场上塞一个真正的裁判艾米（怪物 1061），让它每隔一段随机时间自己乱走 1-10 格。
     ///
     /// 官方那条路是 BattleLogic.InstantiateMonster，但它会抢镜头播「怪物登场」演出，
     /// 所以这里自己走一遍：RoomInfo.TryAddMonster 注册（不注册会被 BattleLogic 的孤儿清理干掉），
     /// 再 new BattlePlayerData + InitCharacter。角色资源要先用 CharacterAssetManager.LoadCharacter 载入，
     /// 否则 InstantiateCharacter 找不到动画控制器；顺带这条路会把 1061 的语音 bank 也载进来。
     ///
-    /// 移动不走 CharacterMove：那套私有的 Move 会画方向箭头、闪地块、抢镜头。
-    /// 这里自己插值 transform.position，走完再按官方语义收尾（ResetStandLand / minimapMove / DeployPlayers）。
+    /// 移动直接复用官方的 CharacterMove.ExecuteMove（官方那套转向、补间位移、走格特效和小地图同步都在里面），
+    /// 但 _End 传 false、canStep 留 1，绕开官方收尾分支里的方向箭头、地块闪光与 StopMove 对局结算。
     /// </summary>
     internal sealed class RefereeAmyUnit
     {
@@ -45,22 +47,16 @@ namespace RefereeAmy
         private party.model.Player _unitPlayer;
         private BattlePlayerData _unit;
 
-        private int _lastRound = -1;
-        private int _stepsLeft;
-        private float _nextStepAt;
+        // 下一次自己溜达的时刻：跟回合、跟怪物都无关，纯粹按时间随机。
+        private float _nextWalkAt;
+
         private float _nextSpawnTryAt;
         private float _nextSyncAt;
         private bool _spawning;
         private bool _buffAdded;
 
-        // 当前这一格的位移进度。
-        private bool _moving;
-        private float _moveStartAt;
-        private float _moveDuration;
-        private Vector3 _moveFrom;
-        private Vector3 _moveTo;
-        private UnitLand _fromLand;
-        private UnitLand _toLand;
+        // 是否正在走一条官方位移路径：走完才回到回合逻辑。
+        private bool _walking;
 
         private bool _diagSpawned;
         private bool _diagSpawnFail;
@@ -77,8 +73,14 @@ namespace RefereeAmy
         /// <summary>每回合至少走几格。</summary>
         public int WalkMinTiles { get; set; } = 1;
 
-        /// <summary>每回合最多走几格。</summary>
+        /// <summary>每次最多走几格。</summary>
         public int WalkMaxTiles { get; set; } = 10;
+
+        /// <summary>两次走动之间最短间隔（秒）。</summary>
+        public int WalkIntervalMin { get; set; } = 15;
+
+        /// <summary>两次走动之间最长间隔（秒）。</summary>
+        public int WalkIntervalMax { get; set; } = 30;
 
         public void Tick()
         {
@@ -125,25 +127,23 @@ namespace RefereeAmy
                     return;
                 }
 
-                if (_moving)
+                if (_walking)
                 {
-                    AdvanceMove(battle);
                     return;
                 }
 
                 float now2 = Time.realtimeSinceStartup;
                 KeepRegistered(battle, now2);
-                TickRound(battle);
 
-                if (_stepsLeft > 0 && now2 >= _nextStepAt)
+                // 不跟回合、也不跟怪物走：每隔一段随机时间自己溜达一趟。
+                if (now2 >= _nextWalkAt)
                 {
-                    BeginStep(battle);
+                    BeginTurn(battle);
                 }
             }
             catch (Exception ex)
             {
-                _moving = false;
-                _stepsLeft = 0;
+                _walking = false;
                 _log("[WARN] 场上单位循环：" + ex.GetType().Name + ":" + ex.Message);
             }
         }
@@ -159,12 +159,10 @@ namespace RefereeAmy
             _battle = battle;
             _unitPlayer = null;
             _unit = null;
-            _lastRound = -1;
-            _stepsLeft = 0;
-            _moving = false;
+            _nextWalkAt = 0f;
+            _walking = false;
             _spawning = false;
             _buffAdded = false;
-            _nextStepAt = 0f;
             _nextSpawnTryAt = 0f;
             _nextSyncAt = 0f;
         }
@@ -216,24 +214,19 @@ namespace RefereeAmy
             }
         }
 
-        private void TickRound(BattleLogic battle)
-        {
-            RoomInfo room = CurrentRoom();
-            int round = room == null ? 0 : room.Round;
-            if (round == _lastRound)
-            {
-                return;
-            }
-
-            _lastRound = round;
-            _stepsLeft = RollSteps();
-            _nextStepAt = Time.realtimeSinceStartup;
-        }
-
+        /// <summary>每趟走几格：在 [WalkMinTiles, WalkMaxTiles] 里随机。</summary>
         private int RollSteps()
         {
-            int min = Mathf.Max(0, WalkMinTiles);
+            int min = Mathf.Max(1, WalkMinTiles);
             int max = Mathf.Max(min, WalkMaxTiles);
+            return UnityEngine.Random.Range(min, max + 1);
+        }
+
+        /// <summary>两次走动之间隔多久：在 [WalkIntervalMin, WalkIntervalMax] 秒里随机。</summary>
+        private float RollInterval()
+        {
+            int min = Mathf.Max(1, WalkIntervalMin);
+            int max = Mathf.Max(min, WalkIntervalMax);
             return UnityEngine.Random.Range(min, max + 1);
         }
 
@@ -296,11 +289,10 @@ namespace RefereeAmy
                 }
 
                 _unit = data;
-                _moving = false;
+                _walking = false;
                 _buffAdded = false;
-                _lastRound = room.Round;
-                _stepsLeft = RollSteps();
-                _nextStepAt = Time.realtimeSinceStartup + 0.5f;
+                // 刚上场先站 3 秒，之后按随机间隔自己走。
+                _nextWalkAt = Time.realtimeSinceStartup + 3f;
 
                 battle.signal.minimapUpdate.Dispatch();
                 AddUntargetableBuff(data);
@@ -308,7 +300,7 @@ namespace RefereeAmy
                 if (!_diagSpawned)
                 {
                     _diagSpawned = true;
-                    _log("已在场上添加裁判艾米单位，起始地块 " + land.Id + "，本回合走 " + _stepsLeft + " 格");
+                    _log("已在场上添加裁判艾米单位，起始地块 " + land.Id + "，每 " + WalkIntervalMin + "-" + WalkIntervalMax + " 秒走一次，每次 1-" + WalkMaxTiles + " 格");
                 }
             }
             catch (Exception ex)
@@ -530,218 +522,215 @@ namespace RefereeAmy
             }
         }
 
-        private void BeginStep(BattleLogic battle)
+        /// <summary>
+        /// 开走一趟：先随机拼一条相邻地块的路径，再交给官方的 CharacterMove.ExecuteMove 一格一格走过去。
+        /// _End 传 false、canStep 留 1，官方收尾分支就不会画方向箭头、不会闪地块，也不会调 StopMove
+        /// （StopMove 会拿假的 player id 去做对局属性结算）。
+        /// </summary>
+        private async void BeginTurn(BattleLogic battle)
         {
             Character character = _unit == null ? null : _unit.CharacterInst;
             if (character == null)
             {
-                _stepsLeft = 0;
+                _nextWalkAt = Time.realtimeSinceStartup + 1f;
                 return;
             }
 
-            UnitLand from = character.standLand;
-            if (from == null)
+            int tiles = RollSteps();
+            Queue<int> path = BuildPath(battle, character, tiles);
+            if (path == null || path.Count == 0)
             {
-                _stepsLeft = 0;
+                // 四周都走不了（地图边角/单格区域），过两秒再试。
+                _nextWalkAt = Time.realtimeSinceStartup + 2f;
                 return;
             }
 
+            _walking = true;
+            try
+            {
+                // canStep 是官方「这回合还能走几步」的计数，每走一格减一；留 1 就不会触发 canStep==0 的收尾。
+                character.ResetStep(path.Count + 1);
+
+                CharacterMove move = MoveOf(character);
+                if (move == null)
+                {
+                    TeleportAlong(battle, character, path);
+                }
+                else
+                {
+                    await move.ExecuteMove(path, false);
+                }
+
+                SyncAfterWalk(battle, character);
+            }
+            catch (Exception ex)
+            {
+                _log("[WARN] 场上单位走路：" + ex.GetType().Name + ":" + ex.Message);
+                SyncAfterWalk(battle, character);
+            }
+            finally
+            {
+                _walking = false;
+                _nextWalkAt = Time.realtimeSinceStartup + RollInterval();
+            }
+        }
+
+        /// <summary>
+        /// 从当前地块随机拼一条最多 tiles 格的相连路径。每步都避开来路、Disable、医院和别人站着的格子，
+        /// 没得选就提前收工，宁可少走几格也别穿模。
+        /// </summary>
+        private Queue<int> BuildPath(BattleLogic battle, Character character, int tiles)
+        {
+            UnitLand current = character.standLand;
             LandManager manager = HasLandManager() ? SimpleSingletonProvider<LandManager>.inst : null;
-            if (manager == null)
+            if (current == null || manager == null)
             {
-                _stepsLeft = 0;
-                return;
+                return null;
             }
 
             CollectOccupiedLands(battle);
 
-            // 先把 id 拷出来：AdjacencyLandIds 是同一个 List 反复重建，拿在手上再取别人会串。
-            _candidates.Clear();
-            List<int> neighbours = from.AdjacencyLandIds;
-            for (int i = 0; i < neighbours.Count; i++)
+            Queue<int> path = new Queue<int>();
+            int backId = character.fromLandId;
+            for (int step = 0; step < tiles; step++)
             {
-                _candidates.Add(neighbours[i]);
+                UnitLand next = PickNextLand(manager, current, backId);
+                if (next == null)
+                {
+                    break;
+                }
+
+                path.Enqueue(next.Id);
+                backId = current.Id;
+                current = next;
             }
 
-            UnitLand target = null;
-            int attempt = 0;
-            while (attempt < _candidates.Count && target == null)
+            return path;
+        }
+
+        /// <summary>按官方 CanSelectedLandId（排除来路）取候选，再排除走不了/不想踩的地块。</summary>
+        private UnitLand PickNextLand(LandManager manager, UnitLand from, int backId)
+        {
+            List<int> options = from.CanSelectedLandId(backId);
+            _candidates.Clear();
+
+            for (int i = 0; i < options.Count; i++)
             {
-                int index = UnityEngine.Random.Range(0, _candidates.Count);
-                int landId = _candidates[index];
-                _candidates.RemoveAt(index);
-                attempt++;
-
-                UnitLand land = manager.GetLandById(landId);
-                if (land == null || land.Id == from.Id || land.Disable)
+                UnitLand land = manager.GetLandById(options[i]);
+                if (land == null || land.Id == from.Id || land.Disable || land.LandType == LandType.Hospital)
                 {
                     continue;
                 }
 
-                if (land.LandType == LandType.Hospital)
-                {
-                    continue;
-                }
-
-                // 有人站着的格子先跳过；实在没别的可走再用。
                 if (_occupiedLands.Contains(land.Id))
                 {
                     continue;
                 }
 
-                target = land;
+                _candidates.Add(land.Id);
             }
 
-            if (target == null)
+            // 全被别人占着时退一步：允许踩有人站的地块，官方也是靠 DeployPlayers 错开站位。
+            if (_candidates.Count == 0)
             {
-                // 这一格没有可走的地方（地图边角/单格区域），本回合就此打住。
-                _stepsLeft = 0;
-                return;
+                for (int i = 0; i < options.Count; i++)
+                {
+                    UnitLand land = manager.GetLandById(options[i]);
+                    if (land != null && land.Id != from.Id && !land.Disable && land.LandType != LandType.Hospital)
+                    {
+                        _candidates.Add(land.Id);
+                    }
+                }
             }
 
-            _fromLand = from;
-            _toLand = target;
-
-            float height = battle.mapCharacterOffsetHeight;
-            _moveFrom = character.transform.position;
-            _moveTo = new Vector3(target.transform.position.x, height, target.transform.position.z);
-
-            Vector3 dir = _moveTo - _moveFrom;
-            dir.y = 0f;
-
-            FaceMoveDirection(character, dir);
-
-            float speed = 1f;
-            try
+            if (_candidates.Count == 0)
             {
-                speed = character.movementSpeed;
-            }
-            catch
-            {
-                speed = 1f;
+                return null;
             }
 
-            if (speed < 1f)
-            {
-                speed = 1f;
-            }
-
-            float distance = dir.magnitude;
-            _moveDuration = Mathf.Clamp(distance / speed, 0.15f, 1.5f);
-            _moveStartAt = Time.realtimeSinceStartup;
-            _moving = true;
-
-            character.characterAnimator.Move(true, 1f, WalkDirOf(dir));
+            return manager.GetLandById(_candidates[UnityEngine.Random.Range(0, _candidates.Count)]);
         }
 
-        /// <summary>照抄 CharacterMove.GetDirection 的左右翻转规则，走出门时朝向不会反。</summary>
-        private static void FaceMoveDirection(Character character, Vector3 dir)
+        /// <summary>走完一条路径后，把本地单位的数据对齐到官方算出来的落点。</summary>
+        private void SyncAfterWalk(BattleLogic battle, Character character)
         {
-            Transform target = character.characterObject;
-            if (target == null)
+            UnitLand land = character.standLand;
+            if (land == null || _unitPlayer == null)
             {
                 return;
             }
-
-            float absX = Mathf.Abs(target.localScale.x);
-            if (absX <= 0.0001f)
-            {
-                absX = 1f;
-            }
-
-            Vector3 normalized = dir.normalized;
-            float sign;
-            if (Mathf.Abs(Mathf.Abs(normalized.x) - Mathf.Abs(normalized.z)) < 0.1f)
-            {
-                sign = normalized.x > 0f ? -1f : 1f;
-            }
-            else
-            {
-                sign = normalized.x + normalized.z > 0f ? -1f : 1f;
-            }
-
-            Vector3 scale = new Vector3(sign * absX, target.localScale.y, target.localScale.z);
-            target.localScale = scale;
-
-            if (character.CharacterEffectParent != null)
-            {
-                character.CharacterEffectParent.localScale = scale;
-            }
-        }
-
-        /// <summary>照抄 CharacterMove.GetWalkDirection：决定播正走还是倒退走的动画。</summary>
-        private static int WalkDirOf(Vector3 dir)
-        {
-            Vector3 normalized = dir.normalized;
-            float dot = Vector2.Dot(new Vector2(1f, -1f), new Vector2(normalized.x, normalized.z));
-            if (Mathf.Abs(dot) < 0.1f)
-            {
-                return normalized.z > 0f ? -1 : 1;
-            }
-
-            return dot >= 0f ? -1 : 1;
-        }
-
-        private void AdvanceMove(BattleLogic battle)
-        {
-            Character character = _unit == null ? null : _unit.CharacterInst;
-            if (character == null)
-            {
-                _moving = false;
-                _stepsLeft = 0;
-                return;
-            }
-
-            float progress = _moveDuration <= 0f ? 1f : (Time.realtimeSinceStartup - _moveStartAt) / _moveDuration;
-            if (progress < 1f)
-            {
-                character.transform.position = Vector3.Lerp(_moveFrom, _moveTo, Mathf.Clamp01(progress));
-                return;
-            }
-
-            character.transform.position = _moveTo;
-            FinishStep(battle, character);
-        }
-
-        private void FinishStep(BattleLogic battle, Character character)
-        {
-            _moving = false;
-
-            character.characterAnimator.Move(false);
-            character.ResetStandLand(_toLand);
-            character.ResetFromLandId(_fromLand == null ? 0 : _fromLand.Id);
 
             if (_unit != null && _unit.player != null)
             {
-                _unit.player.NodeId = _toLand.Id;
+                _unit.player.NodeId = land.Id;
             }
 
-            if (_unitPlayer != null && _unitPlayer.Hero != null)
+            if (_unitPlayer.Hero != null)
             {
-                _unitPlayer.Hero.NodeId = _toLand.Id;
-            }
-
-            try
-            {
-                battle.signal.minimapMove.Dispatch(UnitPlayerId, _toLand.Id);
-            }
-            catch
-            {
-                // 小地图不在就跳过，不影响移动本身。
+                _unitPlayer.Hero.NodeId = land.Id;
             }
 
             try
             {
-                // 同一格上有别人的话，官方也是靠这个错开站位。
+                battle.signal.minimapMove.Dispatch(UnitPlayerId, land.Id);
                 battle.DeployPlayers(character, false);
             }
             catch
             {
-                // 站位微调失败无所谓。
+                // 小地图或站位微调不在都无所谓，位置已经由官方位移写好了。
+            }
+        }
+
+        /// <summary>反射拿不到 CharacterMove 时的兜底：直接把单位放到路径终点。</summary>
+        private void TeleportAlong(BattleLogic battle, Character character, Queue<int> path)
+        {
+            LandManager manager = HasLandManager() ? SimpleSingletonProvider<LandManager>.inst : null;
+            if (manager == null || path.Count == 0)
+            {
+                return;
             }
 
-            _stepsLeft--;
-            _nextStepAt = Time.realtimeSinceStartup + 0.1f;
+            int last = 0;
+            foreach (int landId in path)
+            {
+                last = landId;
+            }
+
+            UnitLand target = manager.GetLandById(last);
+            if (target == null)
+            {
+                return;
+            }
+
+            if (character.standLand != null)
+            {
+                character.ResetFromLandId(character.standLand.Id);
+            }
+
+            character.ResetStandLand(target);
+            character.transform.position = new Vector3(target.transform.position.x, battle.mapCharacterOffsetHeight, target.transform.position.z);
+        }
+
+        private static FieldInfo _moveField;
+        private static bool _moveFieldLooked;
+
+        /// <summary>Character.move 是私有字段（Character.cs:49），只能反射拿；拿不到就走兜底瞬移。</summary>
+        private static CharacterMove MoveOf(Character character)
+        {
+            try
+            {
+                if (!_moveFieldLooked)
+                {
+                    _moveFieldLooked = true;
+                    _moveField = typeof(Character).GetField("move", BindingFlags.Instance | BindingFlags.NonPublic);
+                }
+
+                return _moveField == null ? null : _moveField.GetValue(character) as CharacterMove;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static bool HasLandManager()

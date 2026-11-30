@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$ver = '1.1.0'
+$ver = '1.4.0'
 $modId = 'RefereeAmy'
 
 dotnet build "$root\src\$modId" -c Release -v q --nologo

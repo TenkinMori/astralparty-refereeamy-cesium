@@ -82,7 +82,6 @@ namespace RefereeAmy
         private bool _diagLevelChange;
         private bool _diagVoice;
         private bool _diagVoiceMissing;
-        private bool _diagAudioProbe;
 
         // 命中候选的复用缓冲：信号回调是主线程同步的，不会重入。
         private readonly List<PerformTriggerConfigure> _matched = new List<PerformTriggerConfigure>();
@@ -158,7 +157,8 @@ namespace RefereeAmy
         public bool StarUpAnyStar { get; set; } = true;
 
         /// <summary>播报台词时同时播艾米的配音。</summary>
-        public bool VoiceEnabled { get; set; } = true;
+        /// <summary>台词配音。这条链路已经停用（bank 装上了也听不到），默认关闭。</summary>
+        public bool VoiceEnabled { get; set; }
 
         public void Tick()
         {
@@ -608,14 +608,6 @@ namespace RefereeAmy
             // 开场白用「裁判加入战斗」那批：官方信号没有派发点，只能由插件自己播。
             // 它跟当前的台词集是互补的（S1001 只含 T121、S1002 只含 T221），所以进图时一并取上。
             _openers = LoadOpeners();
-
-            // 一次性音频自检：把 Audio 表、trigger.Audio、angelMode、PostEvent 返回值摊开。
-            // 排查「有气泡没声音」时，看日志里这一行就够。
-            if (!_diagAudioProbe)
-            {
-                _diagAudioProbe = true;
-                Diag(AudioBridge.Probe());
-            }
 
             if (_triggers != null && _triggerSource == source)
             {

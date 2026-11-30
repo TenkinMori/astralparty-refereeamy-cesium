@@ -26,15 +26,22 @@ namespace RefereeAmy
         internal const int MinWalkTiles = 1;
         internal const int MaxWalkTiles = 50;
 
+        internal const int DefaultWalkIntervalMin = 15;
+        internal const int DefaultWalkIntervalMax = 30;
+        internal const int MinWalkInterval = 1;
+        internal const int MaxWalkInterval = 600;
+
         private bool _enabled = true;
         private bool _openerEnabled = true;
         private bool _bossAsAmy = true;
         private bool _starUpAnyStar = true;
-        private bool _voiceEnabled = true;
+        private bool _voiceEnabled = false;
         private int _intervalMs = DefaultIntervalMs;
         private int _durationMs = DefaultDurationMs;
         private bool _addUnit = true;
         private int _walkTiles = DefaultWalkTiles;
+        private int _walkIntervalMin = DefaultWalkIntervalMin;
+        private int _walkIntervalMax = DefaultWalkIntervalMax;
 
         private RefereeAmyCommentator _commentator;
         private RefereeAmyUnit _unit;
@@ -137,6 +144,8 @@ namespace RefereeAmy
                 _unit.Enabled = _addUnit;
                 _unit.WalkMinTiles = MinWalkTiles;
                 _unit.WalkMaxTiles = _walkTiles;
+                _unit.WalkIntervalMin = _walkIntervalMin;
+                _unit.WalkIntervalMax = _walkIntervalMax;
             }
         }
 
@@ -174,11 +183,11 @@ namespace RefereeAmy
                 "升星不限星級：官方只給「升到 3 星」寫了台詞，打開後 1 星、2 星升星也會播。",
                 "Comment on any star-up, not just reaching 3 stars.",
                 "スターアップ時に毎回実況します（公式は3スターのみ）。"));
-            changed |= cfg.SetDefault("voiceEnabled", true, ConfigDoc.Of(
-                "播报台词时同时播艾米的配音。",
-                "播報台詞時同時播艾米的配音。",
-                "Play Amy's voice line together with the bubble.",
-                "吹き出しと同時にエイミーのボイスを再生します。"));
+            changed |= cfg.SetDefault("voiceEnabled", false, ConfigDoc.Of(
+                "播报台词时同时播艾米的配音。该功能已停用（游戏内的语音 bank 回来后仍不出声），保持 false 即可。",
+                "播報台詞時同時播艾米的配音。該功能已停用，保持 false 即可。",
+                "Play Amy's voice line together with the bubble. Disabled: the voice bank stays silent in this build.",
+                "吹き出しと同時にエイミーのボイスを再生します。現在は無効です。"));
             changed |= cfg.SetDefault("openerEnabled", true, ConfigDoc.Of(
                 "每局开头播一句裁判台词作开场白（官方这条触发在游戏里从不触发，关掉就少 6 句可用台词）。",
                 "每局開頭播一句裁判台詞作開場白。",
@@ -186,15 +195,25 @@ namespace RefereeAmy
                 "各バトルの開始時にレフェリーの台詞を1つ再生します。"));
 
             changed |= cfg.SetDefault("addAmyUnit", true, ConfigDoc.Of(
-                "在战场上添加一个裁判艾米单位，它会每回合自己走动。",
-                "在戰場上添加一個裁判艾米單位，它會每回合自己走動。",
-                "Spawn a Referee Amy unit on the battlefield that wanders on its own every round.",
-                "戦場にレフェリーエイミーのユニットを追加し、毎ラウンド勝手に歩き回らせます。"));
+                "在战场上添加一个裁判艾米单位，它会每隔一段随机时间自己走动。",
+                "在戰場上添加一個裁判艾米單位，它會每隔一段隨機時間自己走動。",
+                "Spawn a Referee Amy unit on the battlefield that wanders around on its own at random intervals.",
+                "戦場にレフェリーエイミーのユニットを追加し、ランダムな間隔で勝手に歩き回らせます。"));
             changed |= cfg.SetDefault("amyWalkTiles", DefaultWalkTiles, ConfigDoc.Of(
-                "艾米每回合最多走几格（每回合在 1 到该值之间随机），1-50。",
-                "艾米每回合最多走幾格（每回合在 1 到該值之間隨機），1-50。",
-                "Up to how many tiles Amy walks each round (random 1 to this value), 1-50.",
-                "エイミーが1ラウンドに最大何マス歩くか（1〜この値でランダム）、1-50。"));
+                "艾米每次最多走几格（每次在 1 到该值之间随机），1-50。",
+                "艾米每次最多走幾格（每次在 1 到該值之間隨機），1-50。",
+                "Up to how many tiles Amy walks per trip (random 1 to this value), 1-50.",
+                "エイミーが1回に最大何マス歩くか（1〜この値でランダム）、1-50。"));
+            changed |= cfg.SetDefault("amyWalkIntervalMin", DefaultWalkIntervalMin, ConfigDoc.Of(
+                "两次走动之间最短间隔（秒），1-600。",
+                "兩次走動之間最短間隔（秒），1-600。",
+                "Shortest gap between two walks in seconds, 1-600.",
+                "2回の移動のあいだの最短間隔（秒）、1-600。"));
+            changed |= cfg.SetDefault("amyWalkIntervalMax", DefaultWalkIntervalMax, ConfigDoc.Of(
+                "两次走动之间最长间隔（秒），1-600；不小于 amyWalkIntervalMin。",
+                "兩次走動之間最長間隔（秒），1-600；不小於 amyWalkIntervalMin。",
+                "Longest gap between two walks in seconds, 1-600; not less than amyWalkIntervalMin.",
+                "2回の移動のあいだの最長間隔（秒）、1-600。amyWalkIntervalMin 以上にしてください。"));
 
             if (changed || firstLoad)
             {
@@ -205,11 +224,13 @@ namespace RefereeAmy
             _openerEnabled = cfg.GetBool("openerEnabled", true);
             _bossAsAmy = cfg.GetBool("bossAsAmy", true);
             _starUpAnyStar = cfg.GetBool("starUpAnyStar", true);
-            _voiceEnabled = cfg.GetBool("voiceEnabled", true);
+            _voiceEnabled = cfg.GetBool("voiceEnabled", false);
             _intervalMs = Clamp(cfg.GetInt("intervalMs", DefaultIntervalMs), MinIntervalMs, MaxIntervalMs);
             _durationMs = Clamp(cfg.GetInt("durationMs", DefaultDurationMs), MinDurationMs, MaxDurationMs);
             _addUnit = cfg.GetBool("addAmyUnit", true);
             _walkTiles = Clamp(cfg.GetInt("amyWalkTiles", DefaultWalkTiles), MinWalkTiles, MaxWalkTiles);
+            _walkIntervalMin = Clamp(cfg.GetInt("amyWalkIntervalMin", DefaultWalkIntervalMin), MinWalkInterval, MaxWalkInterval);
+            _walkIntervalMax = Clamp(cfg.GetInt("amyWalkIntervalMax", DefaultWalkIntervalMax), _walkIntervalMin, MaxWalkInterval);
         }
 
         private static int Clamp(int value, int min, int max)

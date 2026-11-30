@@ -63,7 +63,7 @@
 打开 `addAmyUnit`（默认开）后，每局开战时会在地图上放一个**真正的裁判艾米单位**：
 
 - 用的是游戏自己的怪物 1061 资源，立绘、模型、动作、语音全是真的，别人看到的就是艾米本人；
-- 站在自己旁边的空地上，**每回合随机走 1–10 格**（`amyWalkTiles` 可调上限），走格子有走路动画、会翻左右朝向；
+- 站在自己旁边的空地上，**每隔 15–30 秒自己走一趟，沿一条相连的路线随机走 1–10 格**（间隔用 `amyWalkIntervalMin` / `amyWalkIntervalMax` 调，格数用 `amyWalkTiles` 调），跟回合、跟怪物都没有关系。位移用的是游戏自己的行走逻辑：会转身、有走路动画、有踩格特效、小地图图标跟着挪；不给它画可走方向箭头，也不抢镜头；
 - 打不掉也点不到：单位带 `NotSelect`（不可被选中、不会被追击、AI 不锁它），并挂上官方「深度改造」状态，属性面板上有那个「无法被选中」的图标；
 - 不参与掷骰、不出手、不吃回合，纯走位；血量设得很高，地图伤害打不死；
 - **只在本机存在**，不发任何网络包，也不参与服务端结算（已确认本地没有「怪物全灭即胜利」这类判定，加它不会卡住过关）。
@@ -82,12 +82,15 @@
 | `openerEnabled` | `true` | 首领登场时播一句「裁判加入战斗」作开场白 |
 | `intervalMs` | `4000` | 两条解说之间的最小间隔，500–60000 |
 | `durationMs` | `4200` | 气泡停留时间，800–20000 |
-| `addAmyUnit` | `true` | 在场上放一个本地艾米单位，每回合自己走动 |
-| `amyWalkTiles` | `10` | 艾米每回合最多走几格（每回合在 1 到该值之间随机），1–50 |
+| `addAmyUnit` | `true` | 在场上放一个本地艾米单位，按随机间隔自己走动 |
+| `amyWalkTiles` | `10` | 艾米每次最多走几格（每次在 1 到该值之间随机），1–50 |
+| `amyWalkIntervalMin` | `15` | 两次走动之间最短间隔（秒），1–600 |
+| `amyWalkIntervalMax` | `30` | 两次走动之间最长间隔（秒），1–600 |
+| `voiceEnabled` | `false` | 台词配音（已停用：bank 装上后仍无声，保持关闭即可） |
 
 ## 安装
 
-把 `dist/RefereeAmy-1.1.0.zip` 解压到加载器的 mods 目录，zip 内已经套好 `RefereeAmy/` 一层：
+把 `dist/RefereeAmy-1.3.0.zip` 解压到加载器的 mods 目录，zip 内已经套好 `RefereeAmy/` 一层：
 
 ```
 <加载器目录>/mods/RefereeAmy/
@@ -104,7 +107,7 @@
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-产物在 `dist/RefereeAmy`（散装目录）与 `dist/RefereeAmy-1.1.0.zip`（内套 `RefereeAmy/`，可直接提交审核）。
+产物在 `dist/RefereeAmy`（散装目录）与 `dist/RefereeAmy-1.3.0.zip`（内套 `RefereeAmy/`，可直接提交审核）。
 
 ## 实现要点
 
@@ -113,7 +116,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - **台词直接用官方的**：命中后从 `PerformTriggerActionParams[1..]` 随机取一条，走 `GetLocal(UIStringType.Perform)` 读 STRPerform 原文，没有自己编一句词。
 - **气泡三级优先**：官方消息窗开着就直接 `Dispatch` 一条 `MessageType.REFEREE` 的 `BattleMessage`（跟官方解说完全同一条路）；窗口没开就把官方 `Expression_Com_ChatItem` 单独取出来 `RefreshInfo` 后挂 `GRoot`；官方组件不可用才退回自绘。
 
-不改配置表、不碰官方的 `PerformTriggerLogic`。场上的艾米是本地造的真实单位（`RefereeAmyUnit.cs`）：走 `RoomInfo.TryAddMonster` 登记 + `CharacterAssetManager.LoadCharacter` 载资源 + `BattlePlayerData.InitCharacter`，位移不用官方 `CharacterMove`（那套会画方向箭头、抢镜头），而是自己插值后按官方语义收尾（`ResetStandLand` / `minimapMove` / `DeployPlayers`）。
+不改配置表、不碰官方的 `PerformTriggerLogic`。场上的艾米是本地造的真实单位（`RefereeAmyUnit.cs`）：走 `RoomInfo.TryAddMonster` 登记 + `CharacterAssetManager.LoadCharacter` 载资源 + `BattlePlayerData.InitCharacter`；位移直接借官方 `CharacterMove.ExecuteMove`（每次先随机拼一条相邻地块路径，再让官方一格一格走），调用时把 `_End` 传 false、`canStep` 留 1，官方那段「画方向箭头 / 闪地块 / `StopMove` 结算」的收尾分支就整段跳过，其余转向、走路动画、踩格特效、小地图移动全按官方跑。行动时机完全由自己的计时器决定：走完一趟就掷一个 15–30 秒的随机间隔，跟回合推进和怪物移动都无关。
 
 ## 已知边界
 

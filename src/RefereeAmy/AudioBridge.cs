@@ -1,31 +1,48 @@
 using System;
+using System.Collections;
 using System.Reflection;
+using Cysharp.Threading.Tasks;
 using FairyGUI;
+using Tools;
 using UI;
 using UnityEngine;
 
 namespace RefereeAmy
 {
     /// <summary>
-    /// 官方 AudioManager 与 GameSettings 这两个类型不在我们引用的程序集元数据里
-    /// （编译期找不到类型），但它们确实存在于游戏运行时程序集，
-    /// 所以这里用反射调用 AudioManager.SendEvent 直接拿到 Wwise 的 PostEvent 返回值。
-    /// 返回 0 就说明没放出去：可能是 Audio 表里没有、可能是被天使模式屏蔽、也可能 Wwise 拒绝。
+    /// 语音出口。之前这里用反射找 AudioManager，但游戏的类型是 Core.AudioManager（带命名空间），
+    /// 用 "AudioManager" 查类型永远查不到，于是 Play 每次都直接返回 0 —— 从头到尾没真正发出过一次 PostEvent，
+    /// 这就是「艾米没声音」的真正原因。现在直接调用 Core.AudioManager.inst.SendEvent（public 方法，编译期可见）。
+    ///
+    /// 返回 0 依然可能没放出去：Audio 表里没有该事件、天使模式屏蔽、或者 Wwise 里没有这个事件（bank 没装）。
     /// </summary>
     internal static class AudioBridge
     {
-        private const BindingFlags StaticPublic = BindingFlags.Static | BindingFlags.Public;
         private const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-        private const BindingFlags InstancePublic = BindingFlags.Instance | BindingFlags.Public;
+        private const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
-        private static bool _audioManagerLooked;
-        private static Type _audioManagerType;
-        private static PropertyInfo _instProperty;
-        private static PropertyInfo _hasInstanceProperty;
-        private static MethodInfo _sendEventMethod;
+        /// <summary>1061 的语音表 id（VoiceDict 里怪物 1061 用的那条，SoundBank=1001061001 / Monster_1061）。</summary>
+        private const int AmyVoiceId = 1001061001;
 
         private static bool _settingsLooked;
         private static FieldInfo _angelModeField;
+        private static FieldInfo _cachedBanksField;
+
+        /// <summary>AudioManager 是否已经创建（游戏自己的 UI 音效一直在用，进战斗时必然为 true）。</summary>
+        public static bool HasAudioManager
+        {
+            get
+            {
+                try
+                {
+                    return SimpleSingletonProvider<Core.AudioManager>.hasInstance;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
 
         /// <summary>当前是否开着「天使模式」。开着时官方会屏蔽所有 IsBlock 的音频事件。</summary>
         public static bool IsAngelMode()
@@ -35,7 +52,7 @@ namespace RefereeAmy
                 if (!_settingsLooked)
                 {
                     _settingsLooked = true;
-                    Type type = FindType("GameSettings");
+                    Type type = FindType("GameSettings") ?? FindType("Core.GameSettings");
                     if (type != null)
                     {
                         _angelModeField = type.GetField("angelMode", StaticAny);
@@ -57,95 +74,46 @@ namespace RefereeAmy
         }
 
         /// <summary>
-        /// 播一条 UI 音频事件，返回 Wwise 的 playingId。0 表示没播出去。
-        /// 取不到 AudioManager 时退回 Stage.PlayOneShotSound（返回 0，看不到结果）。
+        /// 播一条音频事件，返回 Wwise 的 playingId。0 表示没播出去。
+        /// AudioManager 还没创建时退回 Stage.PlayOneShotSound（官方也是走这条回调，只是拿不到结果）。
         /// </summary>
         public static uint Play(int audioId, GameObject attached)
         {
             try
             {
-                EnsureAudioManager();
-                if (_audioManagerType == null)
+                if (audioId == 0)
                 {
                     return 0u;
                 }
 
-                object instance = GetInstance();
-                if (instance == null)
+                GameObject target = attached;
+                if (target == null && Stage.inst != null)
+                {
+                    target = Stage.inst.gameObject;
+                }
+
+                if (!HasAudioManager)
                 {
                     Stage.inst?.PlayOneShotSound(audioId);
                     return 0u;
                 }
 
-                object result = _sendEventMethod.Invoke(instance, new object[] { audioId, attached });
-                return result is uint ? (uint)result : 0u;
+                // 官方角色语音最终也是 SendEvent(eventID, Stage.inst.gameObject)，这里走同一条路。
+                return SimpleSingletonProvider<Core.AudioManager>.inst.SendEvent(audioId, target);
             }
-            catch
+            catch (Exception ex)
             {
+                try
+                {
+                    UnityEngine.Debug.LogError("[RefereeAmy] 播放语音失败 " + audioId + "：" + ex.GetType().Name + ":" + ex.Message);
+                }
+                catch
+                {
+                    // 日志失败就算了。
+                }
+
                 return 0u;
             }
-        }
-
-        private static object GetInstance()
-        {
-            if (_instProperty == null)
-            {
-                return null;
-            }
-
-            if (_hasInstanceProperty != null)
-            {
-                object has = _hasInstanceProperty.GetValue(null);
-                if (has is bool && !(bool)has)
-                {
-                    return null;
-                }
-            }
-
-            return _instProperty.GetValue(null);
-        }
-
-        private static void EnsureAudioManager()
-        {
-            if (_audioManagerLooked)
-            {
-                return;
-            }
-
-            _audioManagerLooked = true;
-            _audioManagerType = FindType("AudioManager");
-            if (_audioManagerType == null)
-            {
-                return;
-            }
-
-            // inst / hasInstance 定义在泛型基类 SimpleSingletonProvider<T> 上。
-            Type baseType = _audioManagerType.BaseType;
-            while (baseType != null && _instProperty == null)
-            {
-                _instProperty = baseType.GetProperty("inst", StaticPublic | StaticAny);
-                if (_instProperty == null)
-                {
-                    baseType = baseType.BaseType;
-                }
-            }
-
-            baseType = _audioManagerType.BaseType;
-            while (baseType != null && _hasInstanceProperty == null)
-            {
-                _hasInstanceProperty = baseType.GetProperty("hasInstance", StaticPublic | StaticAny);
-                if (_hasInstanceProperty == null)
-                {
-                    baseType = baseType.BaseType;
-                }
-            }
-
-            _sendEventMethod = _audioManagerType.GetMethod(
-                "SendEvent",
-                InstancePublic,
-                null,
-                new[] { typeof(int), typeof(GameObject) },
-                null);
         }
 
         /// <summary>
@@ -157,10 +125,10 @@ namespace RefereeAmy
             var sb = new System.Text.StringBuilder();
             try
             {
-                bool angel = IsAngelMode();
-                sb.Append("angelMode=").Append(angel);
+                sb.Append("angelMode=").Append(IsAngelMode());
+                sb.Append(" · AudioManager=").Append(HasAudioManager ? "就绪" : "未创建");
 
-                var audio = StaticConfigure.Audio;
+                AudioConfigure audio = StaticConfigure.Audio;
                 sb.Append(" · Audio.EventDict=").Append(audio == null || audio.EventDict == null ? -1 : audio.EventDict.Count);
 
                 PerformTriggerConfigure t107 = 107.GetPerformTriggerConfigure();
@@ -183,8 +151,8 @@ namespace RefereeAmy
                 for (int id = 10610801; id <= 10610818; id++)
                 {
                     AudioEventConfigure cfg;
-                    if (StaticConfigure.Audio == null || StaticConfigure.Audio.EventDict == null
-                        || !StaticConfigure.Audio.EventDict.TryGetValue(id, out cfg) || cfg == null)
+                    if (audio == null || audio.EventDict == null
+                        || !audio.EventDict.TryGetValue(id, out cfg) || cfg == null)
                     {
                         sb.Append(" | ").Append(id).Append("=缺");
                         continue;
@@ -209,6 +177,92 @@ namespace RefereeAmy
             return sb.ToString();
         }
 
+        /// <summary>
+        /// 显式把艾米的语音 bank 装上，并把 AudioManager 内部的 bank 缓存状态摊出来。
+        /// 官方只在 CharacterAssetManager.LoadCharacter 里顺带 LoadHeroVoiceBank(roleId, standingPainting.Voice)，
+        /// 而那条路只有 standingPainting.Voice 非 0 时才真的去装 bank；拿不到就退回写死的 1001061001。
+        /// </summary>
+        public static async UniTask<string> EnsureAmyVoiceBankAsync(int roleId, int voiceConfigId)
+        {
+            var sb = new System.Text.StringBuilder();
+            int voiceId = voiceConfigId != 0 ? voiceConfigId : AmyVoiceId;
+            sb.Append("standingPainting.Voice=").Append(voiceConfigId).Append(" -> voiceId=").Append(voiceId);
+
+            try
+            {
+                CharacterVoiceConfigure voiceConfigure = voiceId.GetVoiceConfigure();
+                sb.Append(" bank=").Append(voiceConfigure == null ? 0 : voiceConfigure.SoundBank);
+
+                if (!SimpleSingletonProvider<Core.CharacterAssetManager>.hasInstance)
+                {
+                    sb.Append(" · CharacterAssetManager 未就绪，跳过预载");
+                }
+                else
+                {
+                    await SimpleSingletonProvider<Core.CharacterAssetManager>.inst.LoadHeroVoiceBank(roleId, voiceId);
+                    sb.Append(" · LoadHeroVoiceBank 已返回");
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.Append(" · LoadHeroVoiceBank 异常:").Append(ex.GetType().Name).Append(':').Append(ex.Message);
+            }
+
+            sb.Append(" · ").Append(DumpBanks());
+            return sb.ToString();
+        }
+
+        /// <summary>把 AudioManager._cachedWwiseBank 里每个 bank 的 LoadKey / IsWwiseLoaded 摊出来。</summary>
+        public static string DumpBanks()
+        {
+            try
+            {
+                if (!HasAudioManager)
+                {
+                    return "AudioManager 未创建";
+                }
+
+                object instance = SimpleSingletonProvider<Core.AudioManager>.inst;
+                if (instance == null)
+                {
+                    return "AudioManager 实例为空";
+                }
+
+                if (_cachedBanksField == null)
+                {
+                    _cachedBanksField = typeof(Core.AudioManager).GetField("_cachedWwiseBank", InstanceAny);
+                }
+
+                IDictionary dict = _cachedBanksField == null ? null : _cachedBanksField.GetValue(instance) as IDictionary;
+                if (dict == null)
+                {
+                    return "_cachedWwiseBank 读不到";
+                }
+
+                var sb = new System.Text.StringBuilder();
+                sb.Append("bank 缓存 ").Append(dict.Count).Append(" 条");
+                foreach (DictionaryEntry item in dict)
+                {
+                    object entry = item.Value;
+                    Type entryType = entry == null ? null : entry.GetType();
+                    object loaded = null;
+                    if (entryType != null)
+                    {
+                        FieldInfo loadedField = entryType.GetField("IsWwiseLoaded", InstanceAny);
+                        loaded = loadedField == null ? null : loadedField.GetValue(entry);
+                    }
+
+                    sb.Append(" [").Append(item.Key).Append(" loaded=").Append(loaded).Append("]");
+                }
+
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                return "读 bank 缓存异常:" + ex.GetType().Name + ":" + ex.Message;
+            }
+        }
+
         private static Type FindType(string name)
         {
             try
@@ -216,11 +270,10 @@ namespace RefereeAmy
                 Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
                 for (int i = 0; i < assemblies.Length; i++)
                 {
-                    Assembly assembly = assemblies[i];
                     Type found = null;
                     try
                     {
-                        found = assembly.GetType(name, false);
+                        found = assemblies[i].GetType(name, false);
                     }
                     catch
                     {
@@ -235,7 +288,7 @@ namespace RefereeAmy
             }
             catch
             {
-                // 忽略：反射查不到就退回 Stage.PlayOneShotSound。
+                // 反射查不到就当作没开天使模式。
             }
 
             return null;
