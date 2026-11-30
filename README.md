@@ -42,6 +42,8 @@
 
 **不打断操作。** 不抢窗口栈、不抢键盘焦点、不拦鼠标，气泡区域之外点击照常落到游戏上。
 
+**场上真的站着一个艾米。** 见下面「场上的艾米」一节——不再是纯气泡，开局会放一个真实的 1061 单位在地图上自己走。
+
 ## 三个手感开关
 
 **把首领当成艾米**（`bossAsAmy`，默认开）
@@ -56,6 +58,18 @@
 
 首领登场时播一句「裁判加入战斗」的台词当开场白。`bossAsAmy` 关掉时没有首领登场这个时机，退回每局开头播一次。
 
+## 场上的艾米
+
+打开 `addAmyUnit`（默认开）后，每局开战时会在地图上放一个**真正的裁判艾米单位**：
+
+- 用的是游戏自己的怪物 1061 资源，立绘、模型、动作、语音全是真的，别人看到的就是艾米本人；
+- 站在自己旁边的空地上，**每回合随机走 1–10 格**（`amyWalkTiles` 可调上限），走格子有走路动画、会翻左右朝向；
+- 打不掉也点不到：单位带 `NotSelect`（不可被选中、不会被追击、AI 不锁它），并挂上官方「深度改造」状态，属性面板上有那个「无法被选中」的图标；
+- 不参与掷骰、不出手、不吃回合，纯走位；血量设得很高，地图伤害打不死；
+- **只在本机存在**，不发任何网络包，也不参与服务端结算（已确认本地没有「怪物全灭即胜利」这类判定，加它不会卡住过关）。
+
+因为场上确实有 1061 了，在官方配了解说集的地图上，游戏自己那条解说链也会被激活；插件的让位判断会跳过我们自己加的这个单位，所以不会出现同一句播两遍。
+
 ## 配置
 
 配置文件在 `<加载器目录>/configs/RefereeAmy.json`（首次启动自动生成，带中/繁/英/日四语言注释），改完即时生效，支持热重载：
@@ -68,10 +82,12 @@
 | `openerEnabled` | `true` | 首领登场时播一句「裁判加入战斗」作开场白 |
 | `intervalMs` | `4000` | 两条解说之间的最小间隔，500–60000 |
 | `durationMs` | `4200` | 气泡停留时间，800–20000 |
+| `addAmyUnit` | `true` | 在场上放一个本地艾米单位，每回合自己走动 |
+| `amyWalkTiles` | `10` | 艾米每回合最多走几格（每回合在 1 到该值之间随机），1–50 |
 
 ## 安装
 
-把 `dist/RefereeAmy-1.0.0.zip` 解压到加载器的 mods 目录，zip 内已经套好 `RefereeAmy/` 一层：
+把 `dist/RefereeAmy-1.1.0.zip` 解压到加载器的 mods 目录，zip 内已经套好 `RefereeAmy/` 一层：
 
 ```
 <加载器目录>/mods/RefereeAmy/
@@ -88,7 +104,7 @@
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-产物在 `dist/RefereeAmy`（散装目录）与 `dist/RefereeAmy-1.0.0.zip`（内套 `RefereeAmy/`，可直接提交审核）。
+产物在 `dist/RefereeAmy`（散装目录）与 `dist/RefereeAmy-1.1.0.zip`（内套 `RefereeAmy/`，可直接提交审核）。
 
 ## 实现要点
 
@@ -97,7 +113,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - **台词直接用官方的**：命中后从 `PerformTriggerActionParams[1..]` 随机取一条，走 `GetLocal(UIStringType.Perform)` 读 STRPerform 原文，没有自己编一句词。
 - **气泡三级优先**：官方消息窗开着就直接 `Dispatch` 一条 `MessageType.REFEREE` 的 `BattleMessage`（跟官方解说完全同一条路）；窗口没开就把官方 `Expression_Com_ChatItem` 单独取出来 `RefreshInfo` 后挂 `GRoot`；官方组件不可用才退回自绘。
 
-不改配置表、不塞假单位、不碰官方的 `PerformTriggerLogic`。
+不改配置表、不碰官方的 `PerformTriggerLogic`。场上的艾米是本地造的真实单位（`RefereeAmyUnit.cs`）：走 `RoomInfo.TryAddMonster` 登记 + `CharacterAssetManager.LoadCharacter` 载资源 + `BattlePlayerData.InitCharacter`，位移不用官方 `CharacterMove`（那套会画方向箭头、抢镜头），而是自己插值后按官方语义收尾（`ResetStandLand` / `minimapMove` / `DeployPlayers`）。
 
 ## 已知边界
 

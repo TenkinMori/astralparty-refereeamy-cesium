@@ -80,6 +80,9 @@ namespace RefereeAmy
         private bool _diagPlayed;
         private bool _diagPollStar;
         private bool _diagLevelChange;
+        private bool _diagVoice;
+        private bool _diagVoiceMissing;
+        private bool _diagAudioProbe;
 
         // 命中候选的复用缓冲：信号回调是主线程同步的，不会重入。
         private readonly List<PerformTriggerConfigure> _matched = new List<PerformTriggerConfigure>();
@@ -110,6 +113,20 @@ namespace RefereeAmy
         private float _nextPollAt;
         private const float PollIntervalSeconds = 0.2f;
 
+        // 待播的语音。官方把「音频配置 id」放在 PerformTrigger.Audio 里，value 是延迟毫秒，
+        // 到点才 Stage.inst.PlayOneShotSound(id)。这里自己记账，不用 Timer.Register：
+        // 一是不依赖 Timer 的全局状态，二是气泡消失时能一起取消。
+        private struct PendingVoice
+        {
+            public int AudioId;
+            public float DueAt;
+        }
+
+        private readonly List<PendingVoice> _pendingVoices = new List<PendingVoice>();
+
+        // 记录已经报过「Audio 表里没有这个 id」的音频，免得每播一次刷一行错误日志。
+        private readonly HashSet<int> _missingAudio = new HashSet<int>();
+
         public RefereeAmyCommentator(Action<string> log)
         {
             _log = log;
@@ -139,6 +156,9 @@ namespace RefereeAmy
         /// 于是 1 星、2 星升星时整个游戏一句升星台词都没有。打开后只要星级不为 0 就算命中。
         /// </summary>
         public bool StarUpAnyStar { get; set; } = true;
+
+        /// <summary>播报台词时同时播艾米的配音。</summary>
+        public bool VoiceEnabled { get; set; } = true;
 
         public void Tick()
         {
@@ -207,6 +227,7 @@ namespace RefereeAmy
                 TickPendingStar();
                 TryPlayOpener();
                 TickBubble();
+                TickVoices();
             }
             catch (Exception ex)
             {
@@ -294,6 +315,12 @@ namespace RefereeAmy
                 foreach (BattlePlayerData playerData in battle.PlayerDatas)
                 {
                     if (playerData == null || playerData.player == null || playerData.player.characterConfig == null)
+                    {
+                        continue;
+                    }
+
+                    // 我们自己往场上加的那个艾米不算「官方已经在播」，否则解说会被自己挡掉。
+                    if (playerData.player.Id == RefereeAmyUnit.UnitPlayerId)
                     {
                         continue;
                     }
@@ -525,6 +552,7 @@ namespace RefereeAmy
             _knownPlayers.Clear();
             _lastHitAt = 0f;
             _lastStarAt = 0f;
+            _pendingVoices.Clear();
         }
 
         /// <summary>一次性诊断日志，用来确认信号到底有没有到。</summary>
@@ -533,6 +561,17 @@ namespace RefereeAmy
             try
             {
                 _log("[diag] " + message);
+            }
+            catch
+            {
+            }
+        }
+
+        private void Warn(string message)
+        {
+            try
+            {
+                _log(message);
             }
             catch
             {
@@ -569,6 +608,14 @@ namespace RefereeAmy
             // 开场白用「裁判加入战斗」那批：官方信号没有派发点，只能由插件自己播。
             // 它跟当前的台词集是互补的（S1001 只含 T121、S1002 只含 T221），所以进图时一并取上。
             _openers = LoadOpeners();
+
+            // 一次性音频自检：把 Audio 表、trigger.Audio、angelMode、PostEvent 返回值摊开。
+            // 排查「有气泡没声音」时，看日志里这一行就够。
+            if (!_diagAudioProbe)
+            {
+                _diagAudioProbe = true;
+                Diag(AudioBridge.Probe());
+            }
 
             if (_triggers != null && _triggerSource == source)
             {
@@ -1415,6 +1462,113 @@ namespace RefereeAmy
             }
 
             ShowBubble(text.Trim());
+            ScheduleVoices(trigger);
+        }
+
+        /// <summary>
+        /// 按官方的做法把这条触发的配音排进队列：Audio 的 key 是音频配置 id，value 是延迟毫秒。
+        /// 官方 PlayPerformAudio 只是多了一道「场上必须有 1061 且 CharacterInst 非空」的检查，
+        /// 我方是替身发送者、没有 CharacterInst，所以直接排自己的队。
+        /// </summary>
+        private void ScheduleVoices(PerformTriggerConfigure trigger)
+        {
+            if (!VoiceEnabled || trigger == null || trigger.Audio == null || trigger.Audio.Count == 0)
+            {
+                return;
+            }
+
+            float now = Time.realtimeSinceStartup;
+            try
+            {
+                foreach (KeyValuePair<int, int> pair in trigger.Audio)
+                {
+                    int audioId = pair.Key;
+                    if (audioId <= 0)
+                    {
+                        continue;
+                    }
+
+                    float delay = Mathf.Max(0, pair.Value) / 1000f;
+                    _pendingVoices.Add(new PendingVoice { AudioId = audioId, DueAt = now + delay });
+                }
+            }
+            catch (Exception ex)
+            {
+                Warn("[WARN] 排配音失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>每帧看看有没有到点的配音，到点就交给官方音频管理器播。</summary>
+        private void TickVoices()
+        {
+            if (_pendingVoices.Count == 0)
+            {
+                return;
+            }
+
+            float now = Time.realtimeSinceStartup;
+            for (int i = _pendingVoices.Count - 1; i >= 0; i--)
+            {
+                PendingVoice voice = _pendingVoices[i];
+                if (now < voice.DueAt)
+                {
+                    continue;
+                }
+
+                _pendingVoices.RemoveAt(i);
+                PlayVoice(voice.AudioId);
+            }
+        }
+
+        private void PlayVoice(int audioId)
+        {
+            // 缺表的事件只记一次，别让官方 SendEvent 每次刷 LogError。
+            if (_missingAudio.Contains(audioId))
+            {
+                return;
+            }
+
+            try
+            {
+                if (StaticConfigure.Audio == null || StaticConfigure.Audio.EventDict == null
+                    || !StaticConfigure.Audio.EventDict.ContainsKey(audioId))
+                {
+                    _missingAudio.Add(audioId);
+                    if (!_diagVoiceMissing)
+                    {
+                        _diagVoiceMissing = true;
+                        Diag("配音事件不在 Audio 表里，跳过：" + audioId);
+                    }
+                    return;
+                }
+
+                if (Stage.inst == null)
+                {
+                    return;
+                }
+
+                AudioEventConfigure config = StaticConfigure.Audio.EventDict[audioId];
+                bool isBlock = config != null && config.IsBlock;
+                bool angelMode = AudioBridge.IsAngelMode();
+
+                uint playingId = AudioBridge.Play(audioId, Stage.inst.gameObject);
+
+                if (!_diagVoice)
+                {
+                    _diagVoice = true;
+                    Diag("首次播配音: audio=" + audioId
+                        + " name=" + (config == null ? "?" : config.EventName)
+                        + " wwise=" + (config == null ? 0u : config.EventID)
+                        + " isBlock=" + isBlock
+                        + " angelMode=" + angelMode
+                        + " playingId=" + playingId);
+                }
+            }
+            catch (Exception ex)
+            {
+                _missingAudio.Add(audioId);
+                Warn("[WARN] 播配音失败：" + ex.Message);
+            }
         }
 
         private static string PickLine(PerformTriggerConfigure trigger)
