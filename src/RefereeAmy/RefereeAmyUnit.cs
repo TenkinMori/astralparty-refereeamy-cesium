@@ -82,6 +82,9 @@ namespace RefereeAmy
         /// <summary>两次走动之间最长间隔（秒）。</summary>
         public int WalkIntervalMax { get; set; } = 30;
 
+        /// <summary>场上这个艾米单位的最大生命值（属性面板与血条都读它）。</summary>
+        public int UnitHp { get; set; } = 9999;
+
         public void Tick()
         {
             if (!Enabled)
@@ -300,7 +303,7 @@ namespace RefereeAmy
                 if (!_diagSpawned)
                 {
                     _diagSpawned = true;
-                    _log("已在场上添加裁判艾米单位，起始地块 " + land.Id + "，每 " + WalkIntervalMin + "-" + WalkIntervalMax + " 秒走一次，每次 1-" + WalkMaxTiles + " 格");
+                    _log("已在场上添加裁判艾米单位，起始地块 " + land.Id + "，血量 " + Mathf.Max(1, UnitHp) + "，每 " + WalkIntervalMin + "-" + WalkIntervalMax + " 秒走一次，每次 1-" + WalkMaxTiles + " 格");
                 }
             }
             catch (Exception ex)
@@ -332,8 +335,9 @@ namespace RefereeAmy
             hero.NodeId = land.Id;
             hero.BeBornNodeId = land.Id;
             hero.Lv = 1;
-            hero.MaxHp = 9999;
-            hero.Hp = 9999;
+            int hp = Mathf.Max(1, UnitHp);
+            hero.MaxHp = hp;
+            hero.Hp = hp;
             hero.Attack = 0;
             hero.Defense = 0;
             hero.MovePoint = 1;

@@ -31,6 +31,10 @@ namespace RefereeAmy
         internal const int MinWalkInterval = 1;
         internal const int MaxWalkInterval = 600;
 
+        internal const int DefaultUnitHp = 9999;
+        internal const int MinUnitHp = 1;
+        internal const int MaxUnitHp = 99999999;
+
         private bool _enabled = true;
         private bool _openerEnabled = true;
         private bool _bossAsAmy = true;
@@ -42,6 +46,7 @@ namespace RefereeAmy
         private int _walkTiles = DefaultWalkTiles;
         private int _walkIntervalMin = DefaultWalkIntervalMin;
         private int _walkIntervalMax = DefaultWalkIntervalMax;
+        private int _unitHp = DefaultUnitHp;
 
         private RefereeAmyCommentator _commentator;
         private RefereeAmyUnit _unit;
@@ -53,7 +58,7 @@ namespace RefereeAmy
 
         public override string Version
         {
-            get { return "1.1.0"; }
+            get { return "1.5.0"; }
         }
 
         public override string Author
@@ -69,7 +74,7 @@ namespace RefereeAmy
         public override void OnInitialize()
         {
             ReadConfig(true);
-            Log.Info("已加载，解说=" + (_enabled ? "开" : "关") + "，间隔 " + _intervalMs + "ms，场上单位=" + (_addUnit ? "开" : "关"));
+            Log.Info("已加载，解说=" + (_enabled ? "开" : "关") + "，间隔 " + _intervalMs + "ms，场上单位=" + (_addUnit ? "开" : "关") + "，单位血量 " + _unitHp);
         }
 
         public override void OnConfigChanged()
@@ -146,6 +151,7 @@ namespace RefereeAmy
                 _unit.WalkMaxTiles = _walkTiles;
                 _unit.WalkIntervalMin = _walkIntervalMin;
                 _unit.WalkIntervalMax = _walkIntervalMax;
+                _unit.UnitHp = _unitHp;
             }
         }
 
@@ -215,6 +221,12 @@ namespace RefereeAmy
                 "Longest gap between two walks in seconds, 1-600; not less than amyWalkIntervalMin.",
                 "2回の移動のあいだの最長間隔（秒）、1-600。amyWalkIntervalMin 以上にしてください。"));
 
+            changed |= cfg.SetDefault("amyHp", DefaultUnitHp, ConfigDoc.Of(
+                "场上艾米单位的血量，1-99999999；改完下一局生效（已经站在场上的那个不会变）。",
+                "場上艾米單位的血量，1-99999999；改完下一局生效。",
+                "Hit points of the Referee Amy unit on the field, 1-99999999; applies from the next battle.",
+                "戦場のエイミーユニットのHP、1-99999999。次のバトルから反映されます。"));
+
             if (changed || firstLoad)
             {
                 cfg.SaveIfDirty();
@@ -231,6 +243,7 @@ namespace RefereeAmy
             _walkTiles = Clamp(cfg.GetInt("amyWalkTiles", DefaultWalkTiles), MinWalkTiles, MaxWalkTiles);
             _walkIntervalMin = Clamp(cfg.GetInt("amyWalkIntervalMin", DefaultWalkIntervalMin), MinWalkInterval, MaxWalkInterval);
             _walkIntervalMax = Clamp(cfg.GetInt("amyWalkIntervalMax", DefaultWalkIntervalMax), _walkIntervalMin, MaxWalkInterval);
+            _unitHp = Clamp(cfg.GetInt("amyHp", DefaultUnitHp), MinUnitHp, MaxUnitHp);
         }
 
         private static int Clamp(int value, int min, int max)

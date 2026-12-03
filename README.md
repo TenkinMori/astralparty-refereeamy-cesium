@@ -65,14 +65,14 @@
 - 用的是游戏自己的怪物 1061 资源，立绘、模型、动作、语音全是真的，别人看到的就是艾米本人；
 - 站在自己旁边的空地上，**每隔 15–30 秒自己走一趟，沿一条相连的路线随机走 1–10 格**（间隔用 `amyWalkIntervalMin` / `amyWalkIntervalMax` 调，格数用 `amyWalkTiles` 调），跟回合、跟怪物都没有关系。位移用的是游戏自己的行走逻辑：会转身、有走路动画、有踩格特效、小地图图标跟着挪；不给它画可走方向箭头，也不抢镜头；
 - 打不掉也点不到：单位带 `NotSelect`（不可被选中、不会被追击、AI 不锁它），并挂上官方「深度改造」状态，属性面板上有那个「无法被选中」的图标；
-- 不参与掷骰、不出手、不吃回合，纯走位；血量设得很高，地图伤害打不死；
+- 不参与掷骰、不出手、不吃回合，纯走位；血量默认 9999，地图伤害打不死，想改就用 `amyHp`（改完下一局生效）；
 - **只在本机存在**，不发任何网络包，也不参与服务端结算（已确认本地没有「怪物全灭即胜利」这类判定，加它不会卡住过关）。
 
 因为场上确实有 1061 了，在官方配了解说集的地图上，游戏自己那条解说链也会被激活；插件的让位判断会跳过我们自己加的这个单位，所以不会出现同一句播两遍。
 
 ## 配置
 
-配置文件在 `<加载器目录>/configs/RefereeAmy.json`（首次启动自动生成，带中/繁/英/日四语言注释），改完即时生效，支持热重载：
+配置文件在 `<加载器目录>/mods/RefereeAmy/config.json`（新版加载器 4.x 的位置；3.x 在 `<加载器目录>/configs/RefereeAmy.json`）。首次启动自动生成，带中/繁/英/日四语言注释，改完即时生效，支持热重载：
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
@@ -86,11 +86,12 @@
 | `amyWalkTiles` | `10` | 艾米每次最多走几格（每次在 1 到该值之间随机），1–50 |
 | `amyWalkIntervalMin` | `15` | 两次走动之间最短间隔（秒），1–600 |
 | `amyWalkIntervalMax` | `30` | 两次走动之间最长间隔（秒），1–600 |
+| `amyHp` | `9999` | 场上艾米单位的血量，1–99999999；改完下一局生效 |
 | `voiceEnabled` | `false` | 台词配音（已停用：bank 装上后仍无声，保持关闭即可） |
 
 ## 安装
 
-把 `dist/RefereeAmy-1.3.0.zip` 解压到加载器的 mods 目录，zip 内已经套好 `RefereeAmy/` 一层：
+把 `dist/RefereeAmy-1.5.0.zip` 解压到加载器的 mods 目录，zip 内已经套好 `RefereeAmy/` 一层：
 
 ```
 <加载器目录>/mods/RefereeAmy/
@@ -99,7 +100,7 @@
     icon.png
 ```
 
-需要 CesiumLoader 3.1.1 及以上。
+需要 CesiumLoader 3.1.1 及以上；当前版本已用 CesiumLoader 4.1.11 / SDK 4.1.11 重新编译验证（0 警告 0 错误）。4.x 的 manifest 支持 `"enabled"` 字段，zip 里的 `RefereeAmy.json` 已带 `"enabled": true`，解压后即启用；用加载器自带的 mod 管理器关闭时它会把该值改成 `false`。
 
 ## 构建
 
@@ -107,7 +108,7 @@
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-产物在 `dist/RefereeAmy`（散装目录）与 `dist/RefereeAmy-1.3.0.zip`（内套 `RefereeAmy/`，可直接提交审核）。
+产物在 `dist/RefereeAmy`（散装目录）与 `dist/RefereeAmy-1.5.0.zip`（内套 `RefereeAmy/`，可直接提交审核）。
 
 ## 实现要点
 
